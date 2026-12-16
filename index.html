@@ -34,6 +34,11 @@
     .side { display:grid; gap:12px }
     .sidebox { background:#111923; border:1px solid #344253; border-radius:12px; padding:13px }
     .sidebox strong { display:block; margin-bottom:5px }
+    .clock { font-size:1.45rem; font-weight:800; font-variant-numeric:tabular-nums; letter-spacing:.04em }
+    .clock.active { color:var(--accent) }
+    .settings { display:grid; grid-template-columns:1fr 1fr; gap:12px }
+    .settings label { display:grid; gap:6px; color:var(--muted); font-size:.92rem }
+    .settings select { width:100%; color:white; background:#111923; border:1px solid #465568 }
     #moves { max-height:190px; overflow:auto; color:var(--muted); font-size:.9rem; white-space:pre-wrap }
     .hint { color:var(--muted); font-size:.88rem }
     @media(max-width:650px) { body{padding:12px}.panel{padding:14px}.game-layout{grid-template-columns:1fr}.side{grid-template-columns:1fr 1fr} }
@@ -46,6 +51,38 @@
 
   <section id="home" class="panel stack">
     <label>Display name <input id="name" maxlength="20" placeholder="Your name" autocomplete="nickname"></label>
+    <div class="settings">
+      <label>Time per player
+        <select id="time-control">
+          <option value="1">1 minute</option>
+          <option value="3">3 minutes</option>
+          <option value="5" selected>5 minutes</option>
+          <option value="10">10 minutes</option>
+          <option value="15">15 minutes</option>
+          <option value="30">30 minutes</option>
+          <option value="60">60 minutes</option>
+        </select>
+      </label>
+      <label>Increment per move
+        <select id="increment-control">
+          <option value="0" selected>0 seconds</option>
+          <option value="1">1 second</option>
+          <option value="2">2 seconds</option>
+          <option value="3">3 seconds</option>
+          <option value="5">5 seconds</option>
+          <option value="10">10 seconds</option>
+          <option value="15">15 seconds</option>
+          <option value="30">30 seconds</option>
+        </select>
+      </label>
+      <label style="grid-column:1/-1">Choose your color
+        <select id="color-choice">
+          <option value="r" selected>Random</option>
+          <option value="w">White</option>
+          <option value="b">Black</option>
+        </select>
+      </label>
+    </div>
     <div class="row">
       <button id="create">Create game</button>
       <input id="room-input" maxlength="6" placeholder="ROOM CODE" aria-label="Room code" style="text-transform:uppercase">
@@ -73,8 +110,9 @@
       <aside class="side">
         <div class="sidebox"><strong>Room</strong><span id="game-code" class="code"></span></div>
         <div class="sidebox"><strong>You are</strong><span id="your-color">—</span></div>
-        <div class="sidebox"><strong>White</strong><span id="white-name">Waiting…</span></div>
-        <div class="sidebox"><strong>Black</strong><span id="black-name">Waiting…</span></div>
+        <div class="sidebox"><strong>White</strong><span id="white-name">Waiting…</span><div id="white-clock" class="clock">--:--</div></div>
+        <div class="sidebox"><strong>Black</strong><span id="black-name">Waiting…</span><div id="black-clock" class="clock">--:--</div></div>
+        <div class="sidebox"><strong>Time control</strong><span id="time-label">—</span></div>
         <div class="sidebox" style="grid-column:1/-1"><strong>Moves</strong><div id="moves">No moves yet.</div></div>
         <button id="leave" class="secondary" style="grid-column:1/-1">Back to home</button>
       </aside>
@@ -100,13 +138,14 @@
   };
   let roomCode = "", token = "", color = "", chess = new Chess();
   let selected = null, lastMove = null, pollHandle = null, busy = false, seenFen = "";
+  let clockTick = null, latestRoom = null;
 
   function show(id) { screens.forEach(s => $(s).classList.toggle("hidden", s !== id)); }
   function message(s) { $("message").textContent = s || ""; }
   function getName() { return ($("name").value.trim() || "Player").slice(0,20); }
   function newToken() { return crypto.randomUUID(); }
-  function stopPolling() { if (pollHandle) clearInterval(pollHandle); pollHandle = null; }
-  function startPolling() { stopPolling(); pollRoom(); pollHandle = setInterval(pollRoom, 1400); }
+  function stopPolling() { if (pollHandle) clearInterval(pollHandle); pollHandle = null; if (clockTick) clearInterval(clockTick); clockTick = null; }
+  function startPolling() { stopPolling(); pollRoom(); pollHandle = setInterval(pollRoom, 1400); clockTick = setInterval(() => { if (latestRoom) updateClocks(latestRoom); }, 250); }
 
   async function call(fn, args) {
     const { data, error } = await db.rpc(fn, args);
@@ -119,9 +158,14 @@
     busy = true; message("Creating room…");
     try {
       token = newToken();
-      const result = await call("create_chess_room", { p_display_name:getName(), p_player_token:token });
+      const result = await call("create_chess_room", {
+        p_display_name:getName(), p_player_token:token,
+        p_time_minutes:Number($("time-control").value),
+        p_increment_seconds:Number($("increment-control").value),
+        p_color_choice:$("color-choice").value
+      });
       roomCode = result.room_code;
-      color = "w";
+      color = result.color;
       localStorage.setItem("fco_session", JSON.stringify({roomCode, token, color}));
       $("room-code").textContent = roomCode;
       show("waiting"); message("");
@@ -151,14 +195,16 @@
     try {
       const r = await call("get_chess_room", { p_room_code:roomCode, p_player_token:token });
       if (!r) { message("Room not found. Check the code and try again."); stopPolling(); return; }
+      latestRoom = r;
       $("waiting-status").textContent = r.player2_name ? "Opponent joined! Starting game…" : "Waiting for your opponent…";
-      if (r.player2_name && !r.started_at) { /* status is set by join RPC */ }
       if (r.player1_name && r.player2_name) {
         if ($("waiting").classList.contains("hidden") === false) show("game");
         $("game-code").textContent = roomCode;
         $("your-color").textContent = color === "w" ? "White" : "Black";
-        $("white-name").textContent = r.player1_name;
-        $("black-name").textContent = r.player2_name;
+        $("white-name").textContent = r.player1_color === "w" ? r.player1_name : r.player2_name;
+        $("black-name").textContent = r.player1_color === "b" ? r.player1_name : r.player2_name;
+        $("time-label").textContent = r.time_minutes + " min" + (r.increment_seconds ? " + " + r.increment_seconds + "s" : "");
+        updateClocks(r);
         if (r.fen && r.fen !== seenFen) {
           chess.load(r.fen); seenFen = r.fen; selected = null;
           lastMove = r.last_move || null; drawBoard();
@@ -173,6 +219,24 @@
         $("moves").textContent = Array.isArray(r.move_history) && r.move_history.length ? r.move_history.join("  ") : "No moves yet.";
       }
     } catch (e) { message("Connection issue: " + e.message); }
+  }
+
+  function updateClocks(r) {
+    const whiteMs = Number(r.white_time_ms || 0);
+    const blackMs = Number(r.black_time_ms || 0);
+    const elapsed = r.clock_started_at ? Math.max(0, Date.now() - new Date(r.clock_started_at).getTime()) : 0;
+    const w = Math.max(0, whiteMs - (r.next_turn === "w" && r.player2_name ? elapsed : 0));
+    const b = Math.max(0, blackMs - (r.next_turn === "b" && r.player2_name ? elapsed : 0));
+    const fmt = ms => {
+      const total = Math.ceil(ms / 1000);
+      const mins = Math.floor(total / 60);
+      const secs = total % 60;
+      return String(mins).padStart(2,"0") + ":" + String(secs).padStart(2,"0");
+    };
+    $("white-clock").textContent = fmt(w);
+    $("black-clock").textContent = fmt(b);
+    $("white-clock").classList.toggle("active", r.next_turn === "w" && !!r.player2_name);
+    $("black-clock").classList.toggle("active", r.next_turn === "b" && !!r.player2_name);
   }
 
   function drawBoard() {
