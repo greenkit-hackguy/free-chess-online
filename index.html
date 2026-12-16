@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Free Chess Online</title>
+  <style>
+    :root { color-scheme: dark; --bg:#10151d; --panel:#1b2430; --muted:#aab6c5; --accent:#70c1a1; }
+    * { box-sizing:border-box }
+    body { margin:0; min-height:100vh; background:var(--bg); color:#f4f7fb; font:16px system-ui,sans-serif; display:grid; place-items:center; padding:24px }
+    main { width:min(100%,760px) }
+    h1 { text-align:center; margin:0 0 8px; letter-spacing:.04em }
+    .sub { text-align:center; color:var(--muted); margin:0 0 24px }
+    .panel { background:var(--panel); border:1px solid #344253; border-radius:16px; padding:22px; box-shadow:0 12px 35px #0004 }
+    .row { display:flex; gap:10px; flex-wrap:wrap }
+    input,button { font:inherit; border-radius:10px; padding:12px 14px }
+    input { min-width:0; flex:1; color:white; background:#111923; border:1px solid #465568 }
+    button { border:0; background:var(--accent); color:#102019; font-weight:700; cursor:pointer }
+    button.secondary { background:#354456; color:white }
+    button:disabled { opacity:.5; cursor:not--allowed }
+    .stack { display:grid; gap:12px }
+    .hidden { display:none !important }
+    .status { color:var(--muted); min-height:24px; margin:14px 0 }
+    .code { font-size:1.35rem; letter-spacing:.18em; font-weight:800; color:var(--accent) }
+    .game-layout { display:grid; grid-template-columns:minmax(0,1fr) 210px; gap:18px; align-items:start }
+    #board { width:100%; aspect-ratio:1; display:grid; grid-template-columns:repeat(8,1fr); border:5px solid #344253; border-radius:8px; overflow:hidden; user-select:none }
+    .square { display:grid; place-items:center; font-size:clamp(24px,6vw,54px); cursor:pointer; position:relative; line-height:1; padding:0; border:0; border-radius:0; font-weight:400; min-width:0 }
+    .light { background:#e7dfca; color:#18202a }
+    .dark { background:#77947c; color:#18202a }
+    .selected { outline:4px solid #f2c14e; outline-offset:-4px }
+    .last { box-shadow:inset 0 0 0 4px #f2c14e88 }
+    .piece-white { color:#fff; text-shadow:0 1px 3px #111, 0 0 2px #111 }
+    .piece-black { color:#17202b; text-shadow:0 1px 1px #fff8 }
+    .side { display:grid; gap:12px }
+    .sidebox { background:#111923; border:1px solid #344253; border-radius:12px; padding:13px }
+    .sidebox strong { display:block; margin-bottom:5px }
+    #moves { max-height:190px; overflow:auto; color:var(--muted); font-size:.9rem; white-space:pre-wrap }
+    .hint { color:var(--muted); font-size:.88rem }
+    @media(max-width:650px) { body{padding:12px}.panel{padding:14px}.game-layout{grid-template-columns:1fr}.side{grid-template-columns:1fr 1fr} }
+  </style>
+</head>
+<body>
+<main>
+  <h1>♟ FREE CHESS ONLINE</h1>
+  <p class="sub">Chess with friends. No accounts. No downloads.</p>
+
+  <section id="home" class="panel stack">
+    <label>Display name <input id="name" maxlength="20" placeholder="Your name" autocomplete="nickname"></label>
+    <div class="row">
+      <button id="create">Create game</button>
+      <input id="room-input" maxlength="6" placeholder="ROOM CODE" aria-label="Room code" style="text-transform:uppercase">
+      <button id="join" class="secondary">Join game</button>
+    </div>
+    <p class="hint">Create a room and send the six-letter code to a friend. The game starts when they join.</p>
+  </section>
+
+  <section id="waiting" class="panel hidden">
+    <p>Share this room code with your opponent:</p>
+    <div class="row" style="align-items:center">
+      <span id="room-code" class="code"></span>
+      <button id="copy" class="secondary">Copy code</button>
+    </div>
+    <p id="waiting-status" class="status">Waiting for your opponent…</p>
+    <button id="cancel" class="secondary">Back to home</button>
+  </section>
+
+  <section id="game" class="panel hidden">
+    <div class="game-layout">
+      <div>
+        <div id="board" aria-label="Chess board"></div>
+        <p id="game-status" class="status"></p>
+      </div>
+      <aside class="side">
+        <div class="sidebox"><strong>Room</strong><span id="game-code" class="code"></span></div>
+        <div class="sidebox"><strong>You are</strong><span id="your-color">—</span></div>
+        <div class="sidebox"><strong>White</strong><span id="white-name">Waiting…</span></div>
+        <div class="sidebox"><strong>Black</strong><span id="black-name">Waiting…</span></div>
+        <div class="sidebox" style="grid-column:1/-1"><strong>Moves</strong><div id="moves">No moves yet.</div></div>
+        <button id="leave" class="secondary" style="grid-column:1/-1">Back to home</button>
+      </aside>
+    </div>
+  </section>
+  <p id="message" class="status" role="status" aria-live="polite"></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+(() => {
+  // These are the project's public Supabase URL and publishable key.
+  const SUPABASE_URL = "https://uffltnmlqhkiqzwvqclq.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_O7PrV_sot7PPxV-VfSaAeXA_og3-iS1M";
+  const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  const $ = id => document.getElementById(id);
+  const screens = ["home", "waiting", "game"];
+  const pieces = {
+    wk:"♔", wq:"♕", wr:"♖", wb:"♗", wn:"♘", wp:"♙",
+    bk:"♚", bq:"♛", br:"♜", bb:"♝", bn:"♞", bp:"♟"
+  };
+  let roomCode = "", token = "", color = "", chess = new Chess();
+  let selected = null, lastMove = null, pollHandle = null, busy = false, seenFen = "";
+
+  function show(id) { screens.forEach(s => $(s).classList.toggle("hidden", s !== id)); }
+  function message(s) { $("message").textContent = s || ""; }
+  function getName() { return ($("name").value.trim() || "Player").slice(0,20); }
+  function newToken() { return crypto.randomUUID(); }
+  function stopPolling() { if (pollHandle) clearInterval(pollHandle); pollHandle = null; }
+  function startPolling() { stopPolling(); pollRoom(); pollHandle = setInterval(pollRoom, 1400); }
+
+  async function call(fn, args) {
+    const { data, error } = await db.rpc(fn, args);
+    if (error) throw error;
+    return data;
+  }
+
+  async function createGame() {
+    if (busy) return;
+    busy = true; message("Creating room…");
+    try {
+      token = newToken();
+      const result = await call("create_chess_room", { p_display_name:getName(), p_player_token:token });
+      roomCode = result.room_code;
+      color = "w";
+      localStorage.setItem("fco_session", JSON.stringify({roomCode, token, color}));
+      $("room-code").textContent = roomCode;
+      show("waiting"); message("");
+      startPolling();
+    } catch (e) { message("Could not create room: " + e.message); }
+    finally { busy = false; }
+  }
+
+  async function joinGame() {
+    if (busy) return;
+    const code = $("room-input").value.trim().toUpperCase();
+    if (!/^[A-F0-9]{6}$/.test(code)) { message("Enter the 6-character room code."); return; }
+    busy = true; message("Joining room…");
+    try {
+      token = newToken();
+      const result = await call("join_chess_room", { p_room_code:code, p_display_name:getName(), p_player_token:token });
+      roomCode = code; color = result.color;
+      localStorage.setItem("fco_session", JSON.stringify({roomCode, token, color}));
+      show("game"); message("");
+      startPolling();
+    } catch (e) { message("Could not join room: " + e.message); }
+    finally { busy = false; }
+  }
+
+  async function pollRoom() {
+    if (!roomCode || busy) return;
+    try {
+      const r = await call("get_chess_room", { p_room_code:roomCode, p_player_token:token });
+      if (!r) { message("Room not found. Check the code and try again."); stopPolling(); return; }
+      $("waiting-status").textContent = r.player2_name ? "Opponent joined! Starting game…" : "Waiting for your opponent…";
+      if (r.player2_name && !r.started_at) { /* status is set by join RPC */ }
+      if (r.player1_name && r.player2_name) {
+        if ($("waiting").classList.contains("hidden") === false) show("game");
+        $("game-code").textContent = roomCode;
+        $("your-color").textContent = color === "w" ? "White" : "Black";
+        $("white-name").textContent = r.player1_name;
+        $("black-name").textContent = r.player2_name;
+        if (r.fen && r.fen !== seenFen) {
+          chess.load(r.fen); seenFen = r.fen; selected = null;
+          lastMove = r.last_move || null; drawBoard();
+        }
+        const turnText = chess.turn() === "w" ? "White" : "Black";
+        let status = turnText + " to move";
+        if (chess.in_checkmate()) status = "Checkmate! " + (chess.turn() === "w" ? "Black" : "White") + " wins.";
+        else if (chess.in_stalemate()) status = "Draw by stalemate.";
+        else if (chess.in_draw()) status = "The game is a draw.";
+        else if (chess.in_check()) status += " — check!";
+        $("game-status").textContent = status;
+        $("moves").textContent = Array.isArray(r.move_history) && r.move_history.length ? r.move_history.join("  ") : "No moves yet.";
+      }
+    } catch (e) { message("Connection issue: " + e.message); }
+  }
+
+  function drawBoard() {
+    const board = chess.board(), el = $("board");
+    el.innerHTML = "";
+    for (let r=0; r<8; r++) for (let c=0; c<8; c++) {
+      const rank = color === "b" ? 7-r : r;
+      const file = color === "b" ? 7-c : c;
+      const square = String.fromCharCode(97+file) + (8-rank);
+      const piece = board[rank][file];
+      const cell = document.createElement("button");
+      cell.type = "button";
+      cell.className = "square " + ((r+c)%2 ? "dark" : "light");
+      if (selected === square) cell.classList.add("selected");
+      if (lastMove && (lastMove.from === square || lastMove.to === square)) cell.classList.add("last");
+      cell.textContent = piece ? pieces[piece.color + piece.type] : "";
+      if (piece) cell.classList.add(piece.color === "w" ? "piece-white" : "piece-black");
+      cell.setAttribute("aria-label", square + (piece ? " " + piece.type : ""));
+      cell.addEventListener("click", () => onSquare(square));
+      el.appendChild(cell);
+    }
+  }
+
+  async function onSquare(square) {
+    if (busy || chess.game_over() || chess.turn() !== color) return;
+    const piece = chess.get(square);
+    if (!selected) {
+      if (piece && piece.color === color) { selected = square; drawBoard(); }
+      return;
+    }
+    if (piece && piece.color === color) { selected = square; drawBoard(); return; }
+    const oldFen = chess.fen();
+    let move;
+    try { move = chess.move({ from:selected, to:square, promotion:"q" }); } catch (_) { move = null; }
+    if (!move) { selected = null; drawBoard(); return; }
+    busy = true; selected = null;
+    try {
+      const nextFen = chess.fen();
+      const nextTurn = chess.turn();
+      await call("make_chess_move", {
+        p_room_code:roomCode, p_player_token:token, p_expected_fen:oldFen,
+        p_new_fen:nextFen, p_move_san:move.san, p_next_turn:nextTurn
+      });
+      seenFen = nextFen; lastMove = {from:move.from,to:move.to}; drawBoard();
+      $("moves").textContent = chess.history().join("  ");
+      await pollRoom();
+    } catch (e) {
+      chess.load(oldFen); seenFen = oldFen;
+      message("Move wasn't saved: " + e.message);
+      await pollRoom();
+    } finally { busy = false; }
+  }
+
+  function goHome() {
+    stopPolling(); roomCode = ""; token = ""; color = ""; selected = null;
+    seenFen = ""; chess = new Chess(); localStorage.removeItem("fco_session");
+    show("home"); message("");
+  }
+
+  $("create").addEventListener("click", createGame);
+  $("join").addEventListener("click", joinGame);
+  $("copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(roomCode); $("copy").textContent = "Copied!"; }
+    catch (_) { message("Room code: " + roomCode); }
+  });
+  $("cancel").addEventListener("click", goHome);
+  $("leave").addEventListener("click", goHome);
+
+  // Restore this browser's room after a refresh.
+  try {
+    const saved = JSON.parse(localStorage.getItem("fco_session") || "null");
+    if (saved && saved.roomCode && saved.token && saved.color) {
+      roomCode = saved.roomCode; token = saved.token; color = saved.color;
+      $("room-code").textContent = roomCode; $("room-input").value = roomCode;
+      show("waiting"); startPolling();
+    }
+  } catch (_) {}
+})();
+</script>
+</body>
+</html>
